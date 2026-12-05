@@ -100,6 +100,36 @@ class OfferControllerTest {
         val c = ready(); c.observe(Observation(400, offer = true))
         assertEquals(Outcome.UNKNOWN, (c.observe(Observation(3400, success = true, complete = false)) as Effect.Report).outcome)
     }
+    /**
+     * Real Fleetlery cycle from the owner's screenshots: offer → in-tour screen ("Slide when arrived", map or
+     * expanded sheet) for a whole delivery, Fleetlery sometimes hidden behind navigation → waiting screen again.
+     * Nothing during the tour may tap; only the waiting text on its own re-arms.
+     */
+    @Test fun deliveryCycleStaysLatchedUntilWaitingScreenReturns() {
+        val c = ready()
+        assertTrue(c.observe(Observation(400, offer = true)) is Effect.Attempt)
+        c.observe(Observation(900, success = true))
+        assertEquals(Outcome.CONFIRMED_ACCEPTED, (c.observe(Observation(3400, success = true)) as Effect.Report).outcome)
+        var t = 4000L
+        while (t < 30 * 60_000L) {                       // 30 minutes on tour
+            assertNull(c.observe(Observation(t, success = true)))
+            assertNull(c.observe(Observation(t + 100, complete = false)))   // navigation app in front
+            assertNull("a Start tour seen mid-tour is not a new episode", c.observe(Observation(t + 200, offer = true)))
+            t += 1000
+        }
+        assertEquals(State.LATCHED, c.state)
+        c.observe(Observation(t, waiting = true))
+        assertNull("one waiting frame is not a boundary", c.observe(Observation(t + 100, offer = true)))
+        c.observe(Observation(t + 200, waiting = true)); c.observe(Observation(t + 550, waiting = true))
+        assertEquals(State.READY, c.state)
+        assertTrue(c.observe(Observation(t + 600, offer = true)) is Effect.Attempt)
+    }
+    @Test fun waitingTextTogetherWithTourScreenIsNotABoundary() {
+        val c = ready(); c.observe(Observation(400, offer = true)); c.observe(Observation(3400))
+        c.observe(Observation(4000, waiting = true, success = true)); c.observe(Observation(4400, waiting = true, success = true))
+        assertEquals(State.LATCHED, c.state)
+        assertNull(c.observe(Observation(4500, offer = true)))
+    }
     @Test fun syntheticHundredOffersHaveOneAttemptEach() {
         val c = ready(); var time = 1000L
         repeat(100) {

@@ -210,7 +210,8 @@ class MainActivity : Activity() {
             s.state == State.WAITING_FOR_BASELINE -> "ON — looking for the waiting screen"
             s.state == State.READY -> "READY — will tap Start Tour"
             s.state == State.VERIFYING -> "TAPPED — checking result"
-            s.state == State.LATCHED -> "TAPPED — waiting for the next waiting screen"
+            s.state == State.LATCHED -> "ON TOUR — ready again at the waiting screen"
+            s.pauseReason == "SCREEN_OFF" || s.pauseReason == "SCREEN_LOCKED" -> "PAUSED — screen was off; turn ON again"
             else -> "PAUSED — ${s.pauseReason ?: "re-arm needed"}"
         }
         stateText.setTextColor(if (s != null && (s.state == State.READY || s.state == State.VERIFYING)) green else ink)

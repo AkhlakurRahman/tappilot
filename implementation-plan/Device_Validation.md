@@ -41,3 +41,16 @@ Demo + fixture only; this says nothing about Fleetlery.
 The owner found the observe-only setup confusing, so the Fleetlery build now ships the waiting text from the owner's screenshot: `Ready-to-start tours will appear here`. There is no required setup; ON is available once the service is connected and the target is installed. The installed target version is taken at arm time, and a target update while armed still pauses. The accepted/lost texts are optional and currently blank, so every tap reports "unverified": a beep, never the success chime. Start Tour may be a click or a gesture (no recorded shape). The custom setup remains under *Advanced*. Whether the waiting text is accessible on the phone is unverified; if it isn't, TapPilot stays in "looking for the waiting screen" and shows a hint after 10 s. It never taps in that state.
 
 Emulator, fresh demo install with no setup: 6 automatic offers, 6 taps, 0 duplicates, 0 missed.
+
+## Accepted-screen label and delivery cycle, 5 Dec 2026
+
+Source: five owner screenshots taken 26 and 28 Sep 2026 on the Pixel 8 Pro. The Android and Fleetlery versions are not visible in the screenshots and were not recorded. The screenshots contain customer data and are not committed.
+
+- Waiting screen: two versions (map with bottom sheet, and full sheet). Both show `Ready-to-start tours will appear here`, which matches the existing built-in label.
+- Offer screen: an `Available tours` header with a black `Start tour` button (lower-case "tour"). This still matches, because matching is case-insensitive.
+- In-tour screen after accepting: two versions (map with sheet, and expanded sheet). Both show the `Slide when arrived` slider. This text is now the built-in `successText`. It counts as success only if it newly appears after the tap, on a complete scan, within 3 s and without conflicting evidence. No lost-offer screen has been seen, so `rejectionText` stays blank.
+- The core already re-armed after a tour: in LATCHED, only the waiting text alone on complete scans ≥300 ms apart returns to READY. Two characterization tests now pin this to the real cycle: 30 minutes on tour with navigation in front and a stray `Start tour`, and the waiting text seen together with the tour screen. Both passed on first run against unchanged controller code. They are regression guards, not new behavior.
+- The status line now reads `ON TOUR — ready again at the waiting screen` in LATCHED, and `PAUSED — screen was off; turn ON again` after a screen-off or lock pause.
+- The likely reason for the owner's manual re-activation is the screen-off/lock pause during a delivery. This is inferred from the code, not confirmed by device output. Auto-resume after unlock would change a release-blocking rule and is waiting for an owner decision.
+
+Stage reached: unit-tested and built. **Not verified on the Pixel 8 Pro:** whether `Slide when arrived` is exposed to accessibility as text, whether it appears within 3 s of the tap, and whether a lost offer can ever show it. Until a real offer confirms it, a chime is only as good as that label.

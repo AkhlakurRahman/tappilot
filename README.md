@@ -1,65 +1,99 @@
-# TapPilot — supervised test build
+# TapPilot
 
-Private Android helper that taps Fleetlary's `Start Tour` once per offer and plays a sound only when the accepted screen appears afterwards. Built to [the implementation plan](implementation-plan/TapPilot_Implementation_Plan.md); see [Device_Validation.md](implementation-plan/Device_Validation.md) for what is and isn't proven.
+A private Android accessibility helper for a delivery courier. It watches one app, the Fleetlery driver app. When a new tour offer appears, TapPilot presses that app's **Start tour** button once and plays a short local sound saying what it can prove about the result.
 
-**This is a test build, not the validated release.** It has not yet been run against the real Fleetlery app.
+The goal is safety and less phone handling. A courier on a bike should not have to look at and tap the phone for every offer.
 
-## APKs (`dist/`, debug-signed on this Mac)
+> **Status: supervised test build.** The logic is unit-tested and has been run against a synthetic test app on an Android 14 emulator. It has **not** yet been validated against real Fleetlery offers on the target phone (Pixel 8 Pro). See [Device_Validation.md](implementation-plan/Device_Validation.md) for exactly what is and is not proven.
 
-| File | Install on phone? | What it is |
-|---|---|---|
-| `TapPilot-fleetlary.apk` | **Yes** | Real helper. Only watches `com.fleetlery.driver`. No setup needed. |
-| `TapPilot-demo.apk` | Optional | Same app, only watches the Test Offers app. Use it to rehearse. |
-| `TestOffers-fixture.apk` | Optional (with demo) | Fake offer app: waiting → offer → accepted/lost, and it counts taps. |
+## What it does
 
-Every APK can be installed alongside the others. None requests any permissions, including internet access.
+TapPilot follows the courier's real working cycle:
 
-## Install (Pixel 8 Pro)
+| Fleetlery screen | What TapPilot does |
+|---|---|
+| Waiting: *"Ready-to-start tours will appear here"* (map view or full sheet) | Shown as **READY**. It re-arms only after it sees this text alone on two complete screen reads at least 300 ms apart. |
+| Offer: *"Available tours"* card with **Start tour** | Taps **Start tour** once, then checks the result for 3 s. |
+| On tour: *"Slide when arrived"* (map view or expanded sheet) | Shown as **ON TOUR**. Taps nothing, however long the delivery takes. |
+| Waiting screen again after the delivery | Returns to **READY** by itself and handles the next offer. |
 
-1. Copy the APK(s) to the phone (USB, Drive or email) and open them. Allow "install unknown apps" for the app you opened them from. If Play Protect warns you, choose **Install anyway**.
-   With USB debugging enabled you can install from this Mac instead:
-   ```bash
-   ~/Library/Android/sdk/platform-tools/adb install -r dist/TapPilot-fleetlary.apk
-   ```
-2. Open TapPilot and tap **Accessibility settings**. Go to **Downloaded apps › TapPilot** and turn it on.
-   If Android says **Restricted setting**: go back to TapPilot, tap **App info (restricted settings)**, then **⋮ › Allow restricted settings**, and try again.
-3. On the TapPilot screen, check that **Service** says `connected` and **Target app** shows a version. If it says `not installed`, the package `com.fleetlery.driver` is wrong; stop and tell me.
+Sounds after a tap:
 
-## No setup needed
+- **Rising chime:** the in-tour screen newly appeared after the tap (acceptance confirmed).
+- **Short beep:** a tap was sent, but acceptance could not be confirmed.
+- **Two low beeps:** a lost-offer screen appeared. This needs a lost-offer label, and none has been observed yet.
 
-The Fleetlery build already knows the waiting screen text **"Ready-to-start tours will appear here"** (from your screenshot). TapPilot uses it to tell one offer from the next.
+## Design principles
 
-- The accepted-screen text isn't known yet, so instead of a "confirmed" chime you hear a short **beep** when a tap was sent. Send a screenshot of the screen after accepting a tour and I'll add the chime.
-- If TapPilot says it **can't read the waiting text**, Android can't see that text as real text. Send me the log.
-- **Advanced (optional):** the old "watch one offer" setup is still in the app under *Advanced*, for when Fleetlery's screens change. **Reset to built-in profile** undoes it.
+The helper is only useful if it can be trusted. A missed offer is acceptable. A double tap, a tap in the wrong app, or a false "accepted" sound is not.
 
-## Daily use
+- **One action per offer.** A latch is set before Android is called. There are no retries and no cooldown timers. Only a validated waiting-screen boundary allows the next tap.
+- **Truthful feedback.** Success requires a success label that newly appears after the tap. A delivered click, a vanished button or a timeout is reported as *unverified*, never as success. Conflicting evidence is also *unverified*.
+- **Strict app isolation.** TapPilot reads and acts only inside the visible, unobscured Fleetlery window, using fresh accessibility nodes. It uses no fixed coordinates, swipes, global actions, overlays, OCR or screenshots. The target package is fixed at build time.
+- **Private by construction.** There is no `INTERNET` permission, analytics or network code. TapPilot never stores or logs screen text, customer names, addresses or order details. Its log holds at most 50 technical codes.
+- **Off by default.** A service restart, screen lock or Fleetlery update pauses or disarms TapPilot. Turning it back on is an explicit action, done while stationary.
 
-1. Stationary: test the sounds with your earphones (media volume).
-2. Set the screen timeout long enough (or keep the phone charging), keep the phone unlocked, and keep Fleetlary visible.
-3. Tap **Turn Auto-Accept ON**, then open Fleetlery. The status goes `ON — looking for the waiting screen` → **`READY — will tap Start Tour`**. An offer already on screen when you turn ON is not tapped; wait for the next.
-4. What you'll hear, about 3 s after each tap:
-   - rising two-note chime: the accepted label appeared after the tap (**confirmed**);
-   - two low beeps: the lost-offer label appeared;
-   - one short beep: tapped, but TapPilot can't confirm you got the tour (always the case until the accepted text is added).
-5. After a tap, TapPilot won't tap again until Fleetlary shows the waiting screen again.
-6. Screen off or locked, Fleetlary update, or service restart → **PAUSED/OFF**. Turn it back on while stationary.
+## Architecture
 
-**Two ways to tap, one tap per offer.** Normally TapPilot presses the Start Tour button directly. If Fleetlary's button offers no way to be pressed directly, it falls back to a single short screen tap at the center of the "Start Tour" text. First it re-checks the text is still there, inside Fleetlary, and not covered. It never tries both on the same offer. Setup shows which one Fleetlary needs: `TEXT:0` (button tap) or `TEXT:G` (screen tap at the text). A screen tap being delivered is not treated as success; only the accepted label is.
+```
+core/     Pure Kotlin, no Android types, JUnit-tested
+  OfferController   serialized state machine: DISARMED → WAITING_FOR_BASELINE → READY → VERIFYING → LATCHED / PAUSED
+  TargetChooser     picks exactly one valid Start tour target or refuses (ambiguous, hidden, obscured, disabled)
+  Selector          exact, whitespace- and case-normalized label matching (no substrings, no fuzzy matching)
+  Calibration, SetupRecorder, EventHistory
 
-TapPilot never swipes, never uses fixed or remembered coordinates, never retries a tap, and never acts when Fleetlary is hidden or covered.
+app/      Android adapter
+  AutoAcceptAccessibilityService   event coalescing, lifecycle, single dispatch, verification refreshes
+  TargetScanner                    bounded traversal (1,500 nodes / 300 ms) of the target window only
+  MainActivity, SoundNotifier, Store
+  flavors: fleetlary (com.fleetlery.driver only) and demo (synthetic fixture only)
 
-## Rehearse with the demo (optional)
+fixture/  "Test Offers" app: simulates waiting, offer, accepted and lost screens and counts taps and duplicates
+```
 
-Install `TapPilot-demo.apk` and `TestOffers-fixture.apk`, and enable **TapPilot Demo** in Accessibility. It needs no setup either. Turn it ON, open Test Offers, and tick **Repeat automatically**. The Test Offers counter shows taps and DUPLICATES; duplicates must stay 0. 
+Accessibility events are used only as triggers. Each trigger leads to one coalesced, bounded scan, and the scan result becomes a small boolean `Observation` for the pure state machine. The state machine returns effects (`Attempt`, `Report`) tagged with a session generation and an attempt ID, so late callbacks from an old session are ignored.
+
+The Start tour action is a node `ACTION_CLICK`. If Fleetlery's button has no click action, TapPilot falls back to one short tap at the center of the text's current bounds. Those bounds are re-read just before the tap, and only one method is ever used for an offer.
+
+## Testing
+
+- **Unit tests (`core/`):** latch under 100-event storms, the baseline requirement, no retry after a failed dispatch, old or conflicting evidence, stale tokens after OFF or pause, 100 consecutive synthetic offers, and a full delivery cycle. In that cycle, 30 minutes on tour, background navigation and a stray *Start tour* never cause a tap, and only the waiting screen re-arms.
+- **Emulator with the fixture app (Android 14):** 24 automatic offers with exactly one tap each and 0 duplicates. Event-to-tap latency was 78–169 ms. Locking the screen while armed paused TapPilot, and it sent no taps afterwards. See the validation notes.
+- **Not yet done:** real Fleetlery offers, split-screen, real audio routing and a one-hour stationary session on the Pixel 8 Pro.
 
 ## Build
 
-Requires JDK 17 (Android Studio's bundled one works) and the Android SDK (compile SDK 34). Toolchain: AGP 8.2.2, Gradle 8.2, Kotlin 1.9.22, minSdk 30.
+Requires JDK 17 and the Android SDK (platform 34). Toolchain: AGP 8.2.2, Gradle 8.2, Kotlin 1.9.22, minSdk 30, compile/target SDK 34.
 
 ```bash
-export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+echo "sdk.dir=/path/to/Android/Sdk" > local.properties
+export JAVA_HOME=/path/to/jdk-17
 ./gradlew :core:test :app:lintFleetlaryDebug :app:assembleFleetlaryDebug :app:assembleDemoDebug :fixture:assembleDebug
 ```
 
-The Fleetlary package comes from `fleetlary-profile.properties`; the build refuses a missing or invented package. Updates must be signed with the same key: keep `~/.android/debug.keystore` on this Mac, or move to a private release key before long-term use.
+The APKs are written to `app/build/outputs/apk/{fleetlary,demo}/debug/` and `fixture/build/outputs/apk/debug/`. The Fleetlery screen labels come from [`fleetlary-profile.properties`](fleetlary-profile.properties). The build refuses to run with a missing package or a missing waiting label.
+
+## Install and daily use (Pixel 8 Pro)
+
+1. Install `app-fleetlary-debug.apk`, for example with `adb install -r`. Open TapPilot and tap **Accessibility settings**, then **Downloaded apps › TapPilot**, and turn it on. If Android says *Restricted setting*, open **App info › ⋮ › Allow restricted settings** and try again.
+2. Check that **Service** shows `connected` and **Target app** shows a version.
+3. Before the shift, while stationary, test the sounds with your earphones. Set a long screen timeout, keep the phone unlocked and keep Fleetlery visible.
+4. Tap **Turn Auto-Accept ON**, then open Fleetlery. The status goes from *looking for the waiting screen* to **READY**. An offer that is already on screen when you turn TapPilot on is not tapped.
+5. Between deliveries TapPilot shows **ON TOUR** and re-arms by itself on the waiting screen. If the screen turns off or locks, it shows **PAUSED**. Turn it on again only when you have stopped.
+
+Never handle the phone while riding. All setup, testing and troubleshooting happen while stationary.
+
+## Rehearse with the demo
+
+Install `app-demo-debug.apk` and `fixture-debug.apk`, then enable **TapPilot Demo** in Accessibility. Turn it on, open **Test Offers** and tick **Repeat automatically**. The tap counter shows taps and duplicates; duplicates must stay at 0.
+
+## Documents
+
+- [Implementation plan v1.1](implementation-plan/TapPilot_Implementation_Plan.md): the specification and its evidence gates
+- [Device validation](implementation-plan/Device_Validation.md): measured results, failures and open gates
+- [Plan review](implementation-plan/REVIEW.md): why the v1.0 design was changed
+- `TapPilot_User_Guide.pdf` is the superseded v1.0 guide and is kept for history only.
+
+## Disclaimer
+
+This is a personal project. It is not affiliated with or endorsed by Fleetlery. Fleetlery's terms of service on automated acceptance have not been verified, so anyone using this kind of tool takes on that account risk.
