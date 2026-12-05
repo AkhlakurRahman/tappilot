@@ -1,0 +1,66 @@
+plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
+
+def profile = new Properties()
+def profileFile = rootProject.file('fleetlary-profile.properties')
+if (profileFile.exists()) profileFile.withInputStream { profile.load(it) }
+def target = profile.getProperty('package', 'local.tappilot.unconfigured')
+def quote = { String s -> '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"' }
+android {
+    namespace 'local.tappilot'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'local.tappilot'
+        minSdk 30
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0-test'
+        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
+    }
+    buildFeatures { buildConfig true }
+    flavorDimensions += 'target'
+    productFlavors {
+        demo {
+            dimension 'target'
+            applicationIdSuffix '.demo'
+            resValue 'string', 'app_name', 'TapPilot Demo'
+            resValue 'string', 'target_package', 'local.tappilot.fixture'
+            resValue 'string', 'target_name', 'Test Offers'
+            manifestPlaceholders = [targetPackage: 'local.tappilot.fixture']
+            buildConfigField 'String', 'TARGET_PACKAGE', quote('local.tappilot.fixture')
+            buildConfigField 'String', 'WAITING_TEXT', quote('Waiting for offers')
+            buildConfigField 'String', 'SUCCESS_TEXT', quote('Tour acceptance confirmed')
+            buildConfigField 'String', 'REJECTION_TEXT', quote('Offer already taken')
+            buildConfigField 'boolean', 'DEMO', 'true'
+        }
+        fleetlary {
+            dimension 'target'
+            resValue 'string', 'app_name', 'TapPilot'
+            resValue 'string', 'target_package', target
+            resValue 'string', 'target_name', 'Fleetlery'
+            manifestPlaceholders = [targetPackage: target]
+            buildConfigField 'String', 'TARGET_PACKAGE', quote(target)
+            buildConfigField 'String', 'WAITING_TEXT', quote(profile.getProperty('waitingText', ''))
+            buildConfigField 'String', 'SUCCESS_TEXT', quote(profile.getProperty('successText', ''))
+            buildConfigField 'String', 'REJECTION_TEXT', quote(profile.getProperty('rejectionText', ''))
+            buildConfigField 'boolean', 'DEMO', 'false'
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = '17' }
+    lint { abortOnError true }
+}
+dependencies { implementation project(':core') }
+// No installable Fleetlary build may contain an invented or unset package.
+tasks.configureEach { task ->
+    if (task.name == 'preFleetlaryDebugBuild' || task.name == 'preFleetlaryReleaseBuild') {
+        task.doFirst {
+            if (target == 'local.tappilot.unconfigured' || !(target ==~ /[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+/)) {
+                throw new GradleException('Fleetlary package is not verified. Supply fleetlary-profile.properties; demo builds remain available.')
+            }
+            if (target.startsWith('local.tappilot')) throw new GradleException('Fleetlary cannot target a TapPilot package.')
+            if (!profile.getProperty('waitingText', '').trim()) {
+                throw new GradleException('Fleetlary profile needs the observed waitingText (it separates one offer from the next).')
+            }
+        }
+    }
+}

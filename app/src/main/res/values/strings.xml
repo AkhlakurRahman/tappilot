@@ -1,0 +1,3 @@
+<resources>
+    <string name="service_description">TapPilot reads only the configured target app to find Start Tour. During setup it only watches. After you confirm setup and turn Auto-Accept on, it taps once per offer and plays the success sound only when the accepted screen appears. If that button has no tap action, it taps once at the center of the Start Tour text instead. No network, screenshots or swipes.</string>
+</resources>

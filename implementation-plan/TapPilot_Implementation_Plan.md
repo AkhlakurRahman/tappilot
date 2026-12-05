@@ -1,898 +1,398 @@
-# TapPilot
-## Private Fleetlary Tour Auto-Accept Helper - Detailed Android Implementation Plan v1.0
+# TapPilot Implementation Plan
 
-**Project name:** **TapPilot**
+## Private Fleetlary tour helper — v1.1, reviewed 27 September 2026
 
-**Purpose:** Build a private, sideloaded Android helper that watches only the Fleetlary app and automatically activates the **Start Tour** control as soon as it appears. The helper must not inspect or interact with unrelated apps, must not use OCR/image recognition, and must give an audible confirmation so the rider does not need to keep checking the screen while cycling.
+**Goal:** Reduce phone checking and manual tapping while cycling by activating Fleetlary's visible `Start Tour` control once per offer and providing trustworthy local audio about the result.
 
-> **Safety goal:** the helper is intended to reduce the need to look at or tap the phone while riding. Testing, troubleshooting, configuration, and manual interaction must be done while stationary.
+**Architecture:** A narrowly scoped Android AccessibilityService observes Fleetlary, converts its accessible UI into minimal observations, and sends them through one serialized state machine. Detection, action dispatch, result verification, and audio are separate components. No network, OCR, screenshots, global navigation, or interaction with unrelated app content.
 
-> **Naming note:** TapPilot is a private personal helper name and must not imply that it is an official Fleetlary product or endorsed by Fleetlary.
+**Tech stack:** Kotlin, Android SDK, Gradle wrapper, JUnit for pure logic and Android instrumentation for service integration. Preserve the original JDK 17 requirement by selecting and pinning a compatible Android Gradle Plugin/Gradle/Kotlin combination in Milestone 1; do not request an unspecified “latest” toolchain.
 
----
+**Owner-confirmed setup:** Google Pixel 8 Pro. Tapping `Start Tour` immediately accepts an offered tour; no second confirmation screen is needed. The owner has no Android-version preference. Use the phone's installed stable Android release as the first validation target, recording its exact version/API level before choosing SDK settings; no OS change is required by this plan.
 
-## 0. Product identity
+**Status:** Improved implementation roadmap; real-device feasibility is **not yet demonstrated**. The repository currently contains planning documents only. Unknown Fleetlary behavior is a prerequisite to measure, not something an implementation agent may invent.
 
-**Name:** TapPilot
+> **For implementation agents:** Execute milestones in dependency order with the `executing-plans` skill, using checkbox steps and focused test-first changes. Do not move past an unmet evidence gate. This review authorizes documentation improvements, not live acceptance of tours or a change to the user's requirements.
 
-**Tagline:** *See the tour. Tap it. Ping you.*
+**Document precedence:** This Markdown replaces the original v1.0 implementation instructions and build prompt. `TapPilot_User_Guide.pdf` remains a historical v1.0 guide; its gesture fallback, likely-accepted chime, cooldown advice, and readiness claims are superseded here. Update the guide against measured behavior before delivering an APK for use.
 
-The name is intentionally short, modern, and generic enough not to look like an official Fleetlary product. The app icon should be a simple abstract tap/radar mark, not Fleetlary branding.
+## 1. Assessment and definition of success
 
-## 1. Scope
+The original plan is a good statement of purpose, but insufficient as a release-ready build specification. Its biggest unknown is whether the real Fleetlary UI exposes enough information to both activate the right control and distinguish acceptance from an expired/lost offer. No amount of Android scaffolding resolves that uncertainty.
 
-### In scope for v1
+Successful v1 means all of the following:
 
-- Android app written in **Kotlin**.
-- Private APK; no Play Store publication required.
-- Uses an `AccessibilityService` to observe Fleetlary UI changes.
-- Watches **only the exact Fleetlary package name**.
-- Primary detection: identify the actual **Start Tour** UI element and activate it.
-- Fallback detection: identify visible accessibility text equal to **Start Tour**, find its clickable parent or tap the center of that text node.
-- Works when Fleetlary is full-screen.
-- Supports Fleetlary in Android split-screen/multi-window when its window remains visible.
-- Local audible notification after acceptance/confirmation.
-- Optional failure sound when a known rejection message appears.
-- Local, minimal diagnostic counters only.
-- Master ON/OFF control.
+- The configured Fleetlary app/version exposes the correct offer control and a tested action path.
+- Each observed offer episode causes at most one action attempt, including event storms and slow server responses.
+- Only a validated, newly observed Fleetlary success state produces the success chime. Sending a click or seeing a button disappear is insufficient.
+- OFF, screen lock, hidden/ambiguous windows, incomplete observations, and unsupported profiles prevent actions.
+- The actual phone, Fleetlary version/language, screen-awake arrangement, and earphones pass the stationary validation matrix.
+- Measured local response time is fast enough for the observed offer lifetime. TapPilot cannot guarantee winning a competing offer or control Fleetlary/network latency.
 
-### Explicitly out of scope for v1
+### Approaches and recommendation
 
-- OCR.
-- Screenshot analysis.
-- Black-button/color detection.
-- Hard-coded screen coordinates.
-- Reading notifications from Fleetlary.
-- Root access.
-- VPN/proxy/network interception.
-- Overlay windows that cover other apps.
-- Auto-unlocking a securely locked phone.
-- Interacting with WhatsApp, Chrome, ChatGPT, or any app other than Fleetlary.
-- Sending any order information to the internet.
+| Approach | Benefit | Limitation / disposition |
+|---|---|---|
+| Validated accessibility node action | Action is addressed to a Fleetlary node; simplest route consistent with app isolation | **Recommended v1.** Requires a suitable node or verified clickable ancestor. |
+| Live text-bounds screen gesture | May work if text exists without a click action | Screen injection has a window-change race. **Deferred and disabled**, pending an explicit requirement decision. |
+| Detection-only prototype | Proves selectors/events without committing a tour | **First milestone.** Useful for feasibility, but does not deliver the final auto-accept goal. |
 
----
+If only pixels are exposed, the current no-OCR/no-screenshot constraints mean this approach is not viable. If text is exposed but no node action works, record that outcome and resolve the gesture trade-off before building further. Do not silently broaden scope.
 
-## 2. Recommended operating mode
+## 2. Global constraints
 
-The most reliable operating configuration is:
+- Private, sideloaded Android app named **TapPilot**; no Fleetlary branding or implied endorsement.
+- One exact Fleetlary package allow-list, generated into service XML and runtime configuration from the same profile value.
+- `Start Tour` comparison uses normalized whitespace and case-insensitive exact equality. Resource IDs and alternative accessible labels must be observed and validated on the real app.
+- Full-screen visible Fleetlary is the first release gate. Split-screen is required for the full intended v1, but becomes supported only after its separate gate passes.
+- Default display only for v1; external displays, picture-in-picture and cloned/work-profile targets are unsupported until separately designed and tested.
+- No `INTERNET`, analytics, ads, remote config, cloud APIs, customer-data export, network SDKs, WebView, notification listener, or screenshots.
+- No contacts, SMS, call-log, location, camera, microphone, storage/media, overlay, VPN, device-admin, root or Shizuku permissions.
+- No Home/Back/Recents/unlock/global actions, app switching, hidden-window actions, fixed coordinates, or automatic retry taps.
+- No wake-lock or write-system-settings permission. TapPilot does not promise to keep Fleetlary's display awake from the background.
+- Local notification permission is optional. Its denial must not block accessibility operation or the separately tested local audio path.
+- Accessibility service binding is protected by `android.permission.BIND_ACCESSIBILITY_SERVICE`; this is a service permission, not a permission requested from the user at runtime.
+- Store no raw UI text, full trees, customer names, addresses, order details, or screenshots in normal diagnostics. Keep at most 50 technical log entries.
+- Configuration, manual interaction, and live testing take place while stationary.
 
-```text
-Phone unlocked
-    +
-Screen awake
-    +
-Low brightness (roughly 10-25%)
-    +
-Fleetlary visible full-screen
-    +
-Auto-Accept service enabled
-    +
-Earphones connected for the confirmation sound
-```
+## 3. Gate A: prove the actual workflow before building the product
 
-Split-screen is also supported if Fleetlary remains visible. When Fleetlary is completely minimized behind another full-screen app, v1 should **not** attempt to interact with an invisible window unless Android still exposes that Fleetlary window as interactive. Do not build unsafe workarounds that switch apps unexpectedly.
+Create `implementation-plan/Device_Validation.md` during Milestone 0, recording the following evidence. No completed results are claimed by this review.
 
-Brightness does **not** affect the accessibility-based detector because the helper is reading Android UI metadata, not pixels from the screen.
+| Evidence | How to obtain it | Why it blocks readiness |
+|---|---|---|
+| Phone model, Android/API version, OEM software | Phone settings / ADB | Determines supported SDK floor, accessibility setup and lifecycle testing. |
+| Exact Fleetlary package, installed version and UI language | ADB + app settings | Required for a narrow profile and compatibility checks. |
+| Meaning of `Start Tour` | Owner confirms one tap immediately accepts an offer; verify in the stationary prototype | Activation flow is known; an accessible acceptance signal still needs measurement. |
+| Waiting, offer, success, rejection and loading states | Supervised accessibility inspection | Defines valid transitions and prevents false success. |
+| Label, resource ID if present, enabled/visible state, ancestors | Inspect only the necessary target metadata | Determines whether node action is viable. |
+| Reliable success evidence | Compare actual accepted and lost/expired offers | Required before the “accepted” sound may be enabled. |
+| Offer identity or validated reset transition | Compare consecutive offers and loading flicker | Prevents multiple actions on one offer. |
+| Event delivery in full-screen and split-screen | Detection-only service on the phone | A UI dump alone does not prove real-time accessibility events. |
+| Screen timeout and earphone behavior | Stationary waiting session | Prevents a nominally active but ineffective helper. |
 
----
+### Discovery commands
 
-## 3. Security model - non-negotiable requirements
-
-The helper should be deliberately narrow.
-
-### 3.1 Exact package allow-list
-
-Create one compile-time/config constant:
-
-```kotlin
-const val TARGET_PACKAGE = "REPLACE_WITH_REAL_FLEETLARY_PACKAGE"
-```
-
-Every event, window, node, and gesture must pass an exact package-name check before any action is allowed.
-
-### 3.2 Restrict the AccessibilityService itself
-
-The accessibility-service XML should specify Fleetlary's package in `packageNames` once the real package name is known. This reduces events delivered from other apps.
-
-Still perform a second package check in Kotlin. Do not rely only on XML configuration.
-
-### 3.3 No network access
-
-Do **not** request the `INTERNET` permission.
-
-The APK should contain no analytics SDK, crash-reporting SDK, ad SDK, remote config, or telemetry.
-
-### 3.4 No unnecessary permissions
-
-Do not request:
-
-- Contacts
-- SMS
-- Call logs
-- Location
-- Camera
-- Microphone
-- Storage/media access
-- Draw-over-other-apps
-- Device administrator
-- VPN
-- Root/Shizuku
-
-Expected permissions/features are limited to the AccessibilityService binding and, on Android 13+, notification permission if local notifications are used.
-
-### 3.5 No broad global actions
-
-The service must never press Home, Back, Recents, unlock the phone, open WhatsApp, launch arbitrary apps, or perform gestures on windows whose package is not Fleetlary.
-
-### 3.6 Minimal local logs
-
-Store only information such as:
-
-```text
-2026-09-26 14:02:03 - Start Tour detected
-2026-09-26 14:02:03 - Click method: ACTION_CLICK
-2026-09-26 14:02:05 - Confirmation: likely accepted
-```
-
-Do not store customer names, addresses, order contents, screenshots, or full accessibility-tree dumps in normal mode.
-
-Use a small rolling history, for example the last 50 events.
-
----
-
-## 4. Suggested project architecture
-
-```text
-app/
-  src/main/
-    java/.../
-      MainActivity.kt
-      AutoAcceptAccessibilityService.kt
-      TargetProfile.kt
-      StartTourDetector.kt
-      ActionExecutor.kt
-      AcceptanceVerifier.kt
-      SoundNotifier.kt
-      LocalEventLog.kt
-      AppPreferences.kt
-    res/
-      xml/accessibility_service_config.xml
-      values/strings.xml
-      drawable/...
-    AndroidManifest.xml
-```
-
-### Component responsibilities
-
-**`MainActivity.kt`**
-- Shows service state: Active / Inactive.
-- Button to open Android Accessibility settings.
-- Notification-permission status.
-- Master Auto-Accept enabled toggle.
-- Test confirmation sound button.
-- Last action time and small action count.
-- Does not need to stay open during a shift.
-
-**`TargetProfile.kt`**
-- Contains Fleetlary package name.
-- Exact target text: `Start Tour`.
-- Optional known Fleetlary view IDs discovered during testing.
-- Optional rejection texts.
-- Optional success texts if a reliable post-accept message/state is discovered.
-
-**`AutoAcceptAccessibilityService.kt`**
-- Receives accessibility events.
-- Filters all events to Fleetlary.
-- Retrieves the Fleetlary window/root.
-- Calls the detector.
-- Applies debounce/deduplication.
-- Calls `ActionExecutor` when a valid target is found.
-- Starts the short post-click verification window.
-
-**`StartTourDetector.kt`**
-- Implements the two allowed detection strategies only.
-
-**`ActionExecutor.kt`**
-- Executes `ACTION_CLICK` on the node when possible.
-- If text exists but the node/parent is not clickable, dispatches an accessibility gesture to the center of the verified Fleetlary text node bounds.
-- Never taps a static coordinate.
-
-**`AcceptanceVerifier.kt`**
-- Watches the Fleetlary UI for a short period after the click.
-- Detects known rejection messages.
-- Detects configured success state when available.
-- Otherwise uses a conservative transition heuristic and clearly distinguishes it in logs.
-
-**`SoundNotifier.kt`**
-- Plays short local sounds through Android's notification/audio path.
-- Must work with Bluetooth/wired earphones when connected.
-- No speech/TTS required in v1.
-
----
-
-## 5. Accessibility configuration
-
-Create `res/xml/accessibility_service_config.xml` along these lines:
-
-```xml
-<?xml version="1.0" encoding="utf-8"?>
-<accessibility-service
-    xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeWindowContentChanged|typeWindowStateChanged|typeWindowsChanged"
-    android:accessibilityFeedbackType="feedbackGeneric"
-    android:canRetrieveWindowContent="true"
-    android:notificationTimeout="0"
-    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
-    android:packageNames="REPLACE_WITH_REAL_FLEETLARY_PACKAGE"
-    android:description="@string/accessibility_service_description" />
-```
-
-Manifest service declaration:
-
-```xml
-<service
-    android:name=".AutoAcceptAccessibilityService"
-    android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
-    android:exported="false">
-
-    <intent-filter>
-        <action android:name="android.accessibilityservice.AccessibilityService" />
-    </intent-filter>
-
-    <meta-data
-        android:name="android.accessibilityservice"
-        android:resource="@xml/accessibility_service_config" />
-</service>
-```
-
-Do not make the service exported to other apps.
-
----
-
-## 6. Detection pipeline
-
-The app should respond to accessibility events instead of continuously polling the screen.
-
-### Gate 0 - global safety checks
-
-Before doing anything:
-
-```text
-Auto-Accept enabled?
-    NO -> return
-
-Event/window belongs to TARGET_PACKAGE?
-    NO -> return
-
-Screen/window accessible?
-    NO -> return
-
-Debounce lock active?
-    YES -> return
-```
-
-### Method 1 - UI element detection
-
-This is the preferred method.
-
-Search in this order:
-
-1. Known Fleetlary resource/view IDs, if discovered.
-2. Nodes whose normalized visible text is exactly `Start Tour` and whose class/role looks like a button.
-3. A `Start Tour` node with a clickable ancestor.
-
-Normalization should be conservative:
-
-```kotlin
-fun normalize(text: CharSequence?): String =
-    text?.toString()?.trim()?.replace(Regex("\\s+"), " ") ?: ""
-```
-
-Require:
-
-```text
-normalize(node.text).equals("Start Tour", ignoreCase = true)
-```
-
-Prefer exact equality over broad `contains()` matching.
-
-If the matching node itself is clickable:
-
-```kotlin
-node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-```
-
-If not, walk up a small number of parents and click the first valid clickable ancestor whose root still belongs to Fleetlary.
-
-### Method 2 - Start Tour text-bound fallback
-
-If the text node exists but neither it nor its parents expose a clickable action:
-
-1. Confirm the node text is exactly `Start Tour`.
-2. Confirm the node/window/root package is Fleetlary.
-3. Read the text node's bounds in screen coordinates.
-4. Validate the bounds are non-empty and inside the current display.
-5. Tap the center using `dispatchGesture()`.
-
-Pseudo-code:
-
-```kotlin
-val rect = Rect()
-node.getBoundsInScreen(rect)
-
-if (rect.width() > 0 && rect.height() > 0 && belongsToFleetlary(node)) {
-    val x = rect.centerX().toFloat()
-    val y = rect.centerY().toFloat()
-    dispatchSingleTap(x, y)
-}
-```
-
-This is **not** a fixed-coordinate tap. The position is calculated from the actual `Start Tour` text node each time.
-
-### What not to do
-
-Do not add a third fallback silently. If both allowed methods fail, log `Target detected but not actionable` or `Start Tour not accessible`, then do nothing. This fail-closed behavior is safer than tapping random places.
-
----
-
-## 7. Full-screen and split-screen handling
-
-### Full-screen
-
-Use `rootInActiveWindow` first when Fleetlary is the active app.
-
-### Split-screen
-
-Request `flagRetrieveInteractiveWindows` and examine `AccessibilityService.windows`.
-
-For each window:
-
-1. Get its root.
-2. Read `root.packageName`.
-3. Ignore immediately unless package name exactly matches `TARGET_PACKAGE`.
-4. Run the two-method detector only on that Fleetlary root.
-
-Never inspect or act on the WhatsApp half of the split-screen.
-
----
-
-## 8. Deduplication and click safety
-
-Android may emit several accessibility events for one UI update. The helper must avoid clicking the same control repeatedly.
-
-Use a small action lock such as:
-
-```text
-CLICK_COOLDOWN_MS = 750 to 1200 ms
-```
-
-Recommended implementation:
-
-- Store timestamp of last successful action dispatch.
-- Store a small fingerprint based on target text + bounds + window ID if available.
-- Ignore an identical fingerprint during the cooldown.
-- Release immediately when the `Start Tour` node disappears and a new distinct target later appears.
-
-Do not use an excessive multi-second cooldown that could block a legitimately new order.
-
----
-
-## 9. Acceptance confirmation and sound design
-
-A successful **Android click call** is not automatically proof that Fleetlary's server awarded the order. The helper must keep those concepts separate.
-
-### State machine
-
-```text
-IDLE
-  -> TARGET_FOUND
-  -> ACTION_SENT
-  -> CONFIRMED_ACCEPTED
-     or REJECTED
-     or UNKNOWN/TIMEOUT
-```
-
-### Recommended sound behavior
-
-- **Confirmed accepted:** one short, pleasant chime.
-- **Known rejected/already taken:** two short lower beeps.
-- **Unknown:** optional quiet tick, disabled by default.
-
-This avoids telling the rider "accepted" when Android merely sent a tap.
-
-### Rejection detection
-
-Configure exact/normalized text patterns observed in Fleetlary, for example:
-
-```text
-already taken by another rider
-order already taken
-not available anymore
-```
-
-Do not guess these strings permanently. During supervised testing, copy the actual wording Fleetlary displays and add it to `TargetProfile.kt`.
-
-### Success detection
-
-Best option: after one successful supervised order, identify a stable post-accept UI element/text and store it as a success selector.
-
-If no explicit success text exists, v1 may use a conservative fallback:
-
-1. `Start Tour` disappears after the click.
-2. No configured rejection text appears during a short observation window (for example 1.0-2.0 seconds).
-3. Fleetlary remains the target app/window and transitions away from the offer card.
-
-Label this internally as `LIKELY_ACCEPTED`, not mathematically guaranteed.
-
-The implementation should make it easy to replace the heuristic with an exact Fleetlary success selector later.
-
----
-
-## 10. Notification/audio implementation
-
-Create a dedicated Android notification channel for visible status notifications, and use a short local confirmation sound for immediate earphone feedback. For example:
-
-```text
-Channel ID: fleetlary_autoaccept_events
-Name: TapPilot
-Importance: HIGH or DEFAULT
-Purpose: local acceptance/rejection sounds only
-```
-
-On Android 13+, request `POST_NOTIFICATIONS` at runtime if visible notifications are used.
-
-Requirements:
-
-- Notification text should contain no customer/order information.
-- Example: `Tour accepted automatically`.
-- Auto-cancel notification.
-- No vibration by default while riding unless the user explicitly enables it.
-- For the immediate confirmation ping, prefer a bundled local sound played with Android audio attributes appropriate for sonification/media so connected Bluetooth/wired earphones can receive it according to normal Android routing.
-- The visible notification is secondary; it should not be the only feedback mechanism.
-- Include a **Test Sound** button in the helper app and require the user to test with the exact earphones used during work.
-- Respect system volume/DND behavior rather than trying to bypass it.
-
-Use a short bundled sound resource, ideally well under one second and clearly distinct from the failure tone.
-
----
-
-## 11. Main screen UI
-
-Keep the helper interface extremely small.
-
-Suggested layout:
-
-```text
-TapPilot
-
-Service             ACTIVE
-Auto-Accept         [ ON ]
-Fleetlary target    Configured
-Notifications       Allowed
-
-[ Open Accessibility Settings ]
-[ Test Success Sound ]
-
-Last action: 14:02:03
-Accepted/likely accepted today: 8
-Rejected detected today: 1
-
-[ Clear local log ]
-```
-
-Important: the ON/OFF toggle should control whether the service is allowed to perform actions. Accessibility can remain enabled while Auto-Accept is disabled.
-
----
-
-## 12. Discover the real Fleetlary package name
-
-With Fleetlary open on the phone and USB debugging enabled, use ADB.
-
-Possible commands:
+Run locally with the owner's phone attached and Fleetlary open:
 
 ```bash
-adb shell pm list packages | grep -i fleet
+adb devices
+adb shell getprop ro.product.model
+adb shell getprop ro.build.version.release
+adb shell getprop ro.build.version.sdk
+adb shell pm list packages | rg -i fleet
+adb shell dumpsys activity activities | rg 'mResumedActivity|topResumedActivity'
 ```
 
-or:
+Use the observed package value when inspecting its version with `adb shell dumpsys package`. Never infer the package from its display name or from a guessed Play Store listing.
+
+If a UI dump is necessary, close unrelated apps/panes and inspect Fleetlary while stationary:
 
 ```bash
-adb shell dumpsys activity activities | grep -i mResumedActivity
+adb shell uiautomator dump /sdcard/tappilot-inspection.xml
+adb pull /sdcard/tappilot-inspection.xml /tmp/tappilot-inspection.xml
+adb shell rm /sdcard/tappilot-inspection.xml
 ```
 
-On Windows PowerShell/CMD, replace `grep` with `findstr` if necessary.
+UI dumps can include private data. Extract only sanitized selector metadata into the validation record, delete the local dump after inspection, and never commit it. An empty or incomplete dump is inconclusive: verify what the actual AccessibilityService receives. No OCR or screenshot fallback.
 
-Then replace:
+### Go / no-go decisions
+
+- **Go to node-action prototype:** exact package known, correct control identified, fresh target node or validated ancestor exposes a working click action.
+- **Go to confirmed-audio prototype:** explicit, attempt-correlated success signal observed and distinguished from loading, expiration and rejection.
+- **Limited detection experiment only:** selector or workflow remains uncertain; no automatic live action.
+- **No-go under current scope:** inaccessible UI, unsupported activation workflow, or only gestures available while strict app isolation remains required.
+- If there is a second confirmation screen, model and review that workflow before automating it. Do not add extra clicks or interpret the first click as acceptance.
+
+## 4. Proposed file structure and contracts
+
+Paths below are planned files, not existing code. Use the application namespace `local.tappilot`; the external target package is a separate, measured value.
 
 ```text
-REPLACE_WITH_REAL_FLEETLARY_PACKAGE
+app/src/main/java/local/tappilot/
+  MainActivity.kt                  # Status, session toggle, settings, sound test
+  AutoAcceptAccessibilityService.kt # Android event adapter and lifecycle
+  profile/TargetProfile.kt         # Validated selectors and compatible versions
+  engine/Observation.kt            # Minimal immutable observations; no raw trees
+  engine/OfferController.kt        # Serialized transition logic and attempt latch
+  engine/AcceptanceVerifier.kt     # Attempt-scoped evidence classification
+  accessibility/TargetWindowReader.kt # Root ownership and bounded target traversal
+  accessibility/StartTourDetector.kt  # Exact selector and candidate validation
+  accessibility/ActionExecutor.kt     # Fresh node revalidation and one ACTION_CLICK
+  feedback/SoundNotifier.kt        # Preloaded local tones and one-time playback
+  feedback/StatusNotifier.kt       # Optional silent visible notifications
+  storage/AppPreferences.kt       # Non-sensitive settings only
+  storage/LocalEventLog.kt         # Bounded technical diagnostics
+app/src/main/res/xml/accessibility_service_config.xml
+app/src/main/res/raw/              # Bundled short success/rejection tones
+app/src/main/AndroidManifest.xml
+app/src/test/java/local/tappilot/  # Pure detector/controller/verifier tests
+app/src/androidTest/java/local/tappilot/ # Android integration tests
+fixture/                          # Separate synthetic target app; debug only
+README.md
+implementation-plan/Device_Validation.md
 ```
 
-in both `TargetProfile.kt` and `accessibility_service_config.xml`.
+Proposed interface vocabulary for consistency across milestones:
 
-Do not ship the build until this is exact.
+- `TargetProfile`: exact package, validated app versions/language, selectors for waiting/offer/success/rejection, and validated ancestor relationship. Missing evidence leaves the relevant capability disabled.
+- `Observation`: monotonic observation time, session generation, window ID, `COMPLETE` / `UNAVAILABLE` / `TRUNCATED` coverage, and minimal selector facts. Node objects never enter persistent state.
+- `Candidate`: current window ID, matched selector, bounds and action relationship. This is a locator hint, **not** a durable node or an offer identity.
+- `OfferController.onObservation(observation)` produces `Attempt`, `Report`, `Pause`, or no effect. OFF and lifecycle events go through the same serialized controller.
+- `ActionExecutor.execute(attempt)` returns `ACTION_REQUEST_ACCEPTED`, `ACTION_REQUEST_FAILED`, or `ABORTED`. None means a tour was accepted.
+- `AcceptanceVerifier` maps current-attempt observations to `CONFIRMED_ACCEPTED`, `REJECTED`, or `UNKNOWN` by the deadline.
+- `SoundNotifier.play(attemptId, outcome)` is deduplicated by attempt and plays success only for `CONFIRMED_ACCEPTED`.
 
----
+Use typed Kotlin models for these contracts in Milestone 2; keep Android types outside pure state-machine tests. Commit the actual signatures with those tests before dependent components are implemented.
 
-## 13. Inspect whether Start Tour is exposed
+## 5. Android configuration and package boundary
 
-While a `Start Tour` offer is visibly on screen and the bicycle is stationary, run:
+Follow Android's service declaration pattern: `android:exported="true"` **with** `android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"`. The signature-level binding permission is the boundary protecting the exported accessibility service. The original `exported="false"` instruction is replaced with the documented configuration; validate service discovery and connection on the target device. [Android accessibility service guide](https://developer.android.com/guide/topics/ui/accessibility/service)
 
-```bash
-adb shell uiautomator dump /sdcard/fleetlary-window.xml
-adb pull /sdcard/fleetlary-window.xml
-```
+The generated service XML includes:
 
-Search the pulled XML for:
+- `typeWindowContentChanged|typeWindowStateChanged|typeWindowsChanged`;
+- `feedbackGeneric`, `canRetrieveWindowContent="true"`;
+- `flagReportViewIds|flagRetrieveInteractiveWindows`;
+- `notificationTimeout="0"` initially, with application-level work coalescing;
+- one exact, non-empty `packageNames` value;
+- a clear user-facing description of the automation.
 
-```text
-Start Tour
-```
+Strict v1 omits gesture capability and does not call `dispatchGesture`. If a future approved variant uses gestures, it must declare `canPerformGestures="true"`, handle callbacks/cancellation and display coordinates, and document the remaining race. The original plan omitted that required capability. Android screen gestures can also cancel gestures already in progress. [AccessibilityService API](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService)
 
-Useful findings:
+Package filtering reduces event delivery; it is not a sandbox restricting all accessible roots. For ordinary events, reject non-target or unknown package names before reading their source or text. For system window-change triggers, do not consume event content: optionally re-evaluate window metadata and a separately verified target root. An unknown event package never authorizes an action.
 
-- `text="Start Tour"`
-- `resource-id="..."`
-- `class="android.widget.Button"`
-- `clickable="true"`
-- node bounds
+Some root ownership checks necessarily read the root's package field before deciding whether to traverse it. Make the privacy promise precise: **minimal window/ownership metadata may be inspected to locate Fleetlary; unrelated app content is never traversed, logged or acted on.** Skip foreign roots immediately.
 
-If a stable `resource-id` exists, place it in `TargetProfile.kt` and make it Method 1's first choice.
+Generate runtime and XML target values from a single build configuration input. A production build with no real profile fails validation; do not ship a wildcard or a plausible invented package. A separate fixture flavor uses only the synthetic fixture package. Check the merged manifest and generated XML for both flavors.
 
-If only text/bounds are available, Method 2 remains viable.
+## 6. Event handling, visibility and target selection
 
----
+### Before every observation and immediately before dispatch
 
-## 14. Installation workflow
+Require an armed session, connected service, validated profile/version, interactive screen, unlocked device, and an eligible Fleetlary application window on the default display. Fully hidden, unavailable or ambiguous windows are ineligible even when Android exposes a root.
 
-### Build
+In full-screen mode locate the target window, checking ownership before traversal. In split-screen enumerate interactive application windows, checking each root package and using only the Fleetlary tree. Input focus alone is not a visibility requirement: Fleetlary may be visible while the other pane has focus. Use window geometry/layer metadata to reject obscured or uncertain targets without reading other apps' contents. Do not treat `isVisibleToUser` alone as proof of being unobscured.
 
-Recommended local toolchain:
+### Candidate selection
 
-- Android Studio or command-line Android SDK
-- JDK 17
-- Gradle wrapper committed to the project
-- Kotlin
+1. Find known validated resource IDs, then exact normalized label matches.
+2. A view ID is a search hint, not enough by itself: validate its current role, label or approved label relationship, visible/enabled state, target package, window and offer-screen context.
+3. Normalize with `trim()` and `Regex("\\s+")` to collapse whitespace; compare exact text case-insensitively. No substring/fuzzy matching. Accessible content descriptions are usable only if measured and explicitly part of the profile.
+4. Deduplicate matches referring to the same actual control. If multiple distinct eligible controls remain, do nothing and log `AMBIGUOUS_TARGET`.
+5. Prefer the node's click action. Otherwise inspect at most three ancestors, using a specifically validated relationship to the target control. Do not click an arbitrary large card/container merely because it is clickable.
+6. Require bounds to intersect the eligible target window and lie in the visible viewport. Reacquire the root and candidate immediately before action; abort if any selector, ownership, visibility, window or session check changed.
 
-Build debug APK:
+Android supplies node visibility, enabled state and action APIs; the additional ambiguity/context rules above are TapPilot design requirements. [AccessibilityNodeInfo API](https://developer.android.com/reference/android/view/accessibility/AccessibilityNodeInfo)
 
-```bash
-./gradlew assembleDebug
-```
+### Bounded work
 
-Expected APK location:
+Keep one observation/action pipeline. Coalesce bursts into at most one pending refresh; do not launch a coroutine for every event. Start with a 1,000-node traversal budget and a 50 ms cooperative processing budget, then measure on the phone. Budget exhaustion produces `TRUNCATED`, never “target absent.” Avoid main-thread blocking; Android binder calls may themselves outlast a cooperative budget, so measure callback and scan timings separately.
 
-```text
-app/build/outputs/apk/debug/app-debug.apk
-```
+Take one fresh observation on service connection/arming, then use target events. During an active attempt, allow finite scheduled refreshes at approximately 250, 750, 1,500 and 3,000 ms so verification does not depend on another event arriving. Coalesce these with event-driven work and cancel them on OFF, profile change or disconnect. No continuous polling loop.
 
-### Install with ADB
+## 7. One action per offer: replace cooldown-based deduplication
 
-```bash
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
+Text + bounds + window ID is **not** an offer identity. The same button can stay present for seconds, or successive offers can reuse the same coordinates. A 900 ms cooldown alone can both double-tap one offer and suppress another.
 
-Or copy the APK to the phone, open it, and allow installation from that trusted file source when Android asks.
+Use an offer-episode latch and one serialized controller:
 
-### First-time phone setup
+| State | Allowed transition and effect |
+|---|---|
+| `DISARMED` | No observation can dispatch an action. Explicit ON starts a new session in `WAITING_FOR_BASELINE`. |
+| `WAITING_FOR_BASELINE` | Observe a validated waiting screen or trustworthy offer identity before entering `READY`. An existing ambiguous offer is not auto-clicked. |
+| `READY` | A unique eligible new offer starts an attempt. Set the attempt latch **before** calling Android. |
+| `VERIFYING` | At most one action request; repeated events cannot resend it. Observe success/rejection until the deadline. |
+| `LATCHED` | Outcome reported once; still no new action for the same episode. Only a validated new-offer boundary may return to `READY`. |
+| `PAUSED` | Context/lifecycle/profile failure. Require stationary review and explicit re-arm; collect no further action effects. |
 
-1. Install the APK.
-2. Open **TapPilot**.
-3. Grant notification permission when requested.
-4. Press **Open Accessibility Settings**.
-5. Enable the TapPilot accessibility service.
-6. Return to the helper.
-7. Confirm `Service: ACTIVE`.
-8. Press **Test Success Sound** while earphones are connected.
-9. Turn **Auto-Accept ON**.
-10. Open Fleetlary.
-11. Test the first real order while stationary and watching the screen.
+For a profile without an exposed non-sensitive offer identifier, the acceptable boundary is a **validated waiting-screen selector** observed on two complete target observations at least 300 ms apart, followed by a fresh offer. Schedule one bounded resample for that waiting-state check. A blank/loading tree, missing root, hidden app, window-ID change, rotation, resize or raw button disappearance is not a boundary. If this cannot distinguish new offers in the real UI, pause and improve the profile; do not invent identity by hashing customer data.
 
----
+An explicit user re-arm is a new supervised session, not proof of a different offer. Keep the baseline requirement to prevent casual OFF/ON from retrying a still-visible offer.
 
-## 15. Day-one supervised validation
+A false `performAction` result or stale-node error yields a failed attempt and remains latched. Do not immediately switch action methods or retry because the server/UI outcome is uncertain. If dispatch has not been attempted and preconditions fail, abort and pause without claiming an accepted tour.
 
-Do not begin by trusting it while moving. Validate it stationary first.
+Use monotonic time for deadlines and durations. Each effect carries a session generation and attempt ID; stale callbacks are discarded. OFF increments the generation, clears pending work, and prevents every not-yet-dispatched action and tone. It cannot undo an action already delivered to Fleetlary.
 
-### Test A - no order
+## 8. Verification and truthful audio
 
-- Fleetlary waiting screen visible.
-- Leave for several minutes.
-- Expected: zero taps, zero sounds.
+Use a 3,000 ms initial verification deadline, configurable only through the measured profile; tune it from device evidence rather than assuming 1.8 seconds is enough. Keep the action latch after the deadline. Missing the deadline produces `UNKNOWN`, not a retry.
 
-### Test B - Start Tour appears
+For each attempt capture pre-action selector facts, then evaluate fresh complete target observations:
 
-- Observe one offer while stationary.
-- Expected: automatic click without touching the phone.
-- Check local log shows which method was used.
+- **CONFIRMED_ACCEPTED:** a profile-validated success transition appears after this attempt and correlates with it. A generic success page already present before dispatch does not qualify.
+- **REJECTED:** a validated new rejection transition applies to this attempt. Do not ship guessed rejection strings such as “already taken by another rider.”
+- **UNKNOWN:** timeout, conflicting evidence, inaccessible/loading state, lost context, or only button disappearance. The original `LIKELY_ACCEPTED` success claim is removed from recommended v1.
 
-### Test C - duplicate accessibility events
+If success and rejection conflict, never play success. Without reliable per-offer identity, collect evidence until the deadline and emit one terminal outcome; this trades a short delay for a more trustworthy chime. A future earlier chime requires evidence that the success selector is terminal and unambiguous. Late signals from a completed/invalidated attempt do not attach to a new one.
 
-- Expected: one click only.
+No UI observation proves more than Fleetlary exposes. The signal must be validated against the actual tour-assigned state during supervised testing.
 
-### Test D - rejection case
+| Outcome | Sound | Notification/counter |
+|---|---|---|
+| Confirmed accepted | One short success chime | “Tour acceptance confirmed”; confirmed counter +1 |
+| Known rejected | Two short low beeps | “Tour not accepted”; rejected counter +1 |
+| Unknown | No success sound; optional distinct tick OFF by default | “Acceptance not verified”; unknown counter +1 |
+| Dispatch failed / aborted | No success sound | Technical failure/paused status, separate from rejection |
 
-If possible, observe a case where Fleetlary says another rider already took the order.
+Preload bundled sub-second tones. Use one direct local audio path configured for media/sonification and test its actual routing/volume behavior. If visible notifications are enabled, their channel is silent so it cannot create a second chime. Respect volume and DND; make no universal promise about Bluetooth, call, silent-mode or OEM routing. Notification permission denial must not disable the independent sound test. [Android notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission)
 
-- Copy the exact rejection wording into the configured rejection list.
-- Expected: no success chime; failure double-beep.
+Test both tones, music playing, an incoming call, Bluetooth reconnect and earphone disconnection. Silence is never evidence of rejection or acceptance. If success evidence cannot be found, the original trustworthy-confirmation purpose remains unmet even if clicking works.
 
-### Test E - successful acceptance
+## 9. Lifecycle, UI and local storage
 
-- Observe the screen after a confirmed accepted order.
-- Identify stable success text or screen state.
-- Add it to the success selector if available.
-- Re-test the sound.
+Show separate status fields for service connected, auto-accept armed, supported profile, eligible target window, last attempt/outcome and audio tested. “Accessibility enabled” is not equivalent to “actively observing Fleetlary.” Suggested main states are OFF, WAITING FOR FLEETLARY, WAITING FOR BASELINE, READY, VERIFYING and PAUSED with a short reason.
 
-### Test F - other app full-screen
+The default session is OFF. App/service process restart, service reconnect, reboot or profile change starts disarmed; do not persist an armed session. `onInterrupt` cancels feedback and pauses pending work. Screen-off/lock invalidates action work and requires re-arming while stationary. Activity recreation alone must not create a second controller or reset an active service session.
 
-- Open WhatsApp full-screen.
-- Expected: helper performs **no tap at all** in WhatsApp.
+Persist only sound preferences, optional unknown tick, daily counters and bounded technical log entries. Disable backup of settings/logs. Log timestamp, reason code, action method, attempt number and duration; never copy arbitrary `event.text`, exception payloads or node text. Rate-limit repeated no-target/error messages so the 50-entry history stays useful.
 
-### Test G - split-screen
+Inspect profile compatibility on arming and re-check after a target app update before the next action. A Fleetlary version outside the validated set pauses automation until stationary revalidation. Declare only a targeted package-visibility query if version lookup requires it; no `QUERY_ALL_PACKAGES`.
 
-- Put Fleetlary in one half and another app in the other half.
-- Expected: the helper inspects/actions only the Fleetlary root/window.
+Settings screen provides Android Accessibility Settings, optional notification setup, Test Success/Failure Sound, clear log and a master toggle. Toggling OFF must synchronously close the action gate. Optional local notification actions may provide OFF, but notification availability is not required for correctness.
 
-### Test H - service disabled
+TapPilot's background activity cannot use `FLAG_KEEP_SCREEN_ON` to keep Fleetlary awake. Establish and test a user-selected screen-timeout/charging arrangement; if the phone cannot stay unlocked and awake for the needed session, that blocks unattended operation. Do not add an overlay or wake-lock workaround. [Android screen-on behavior](https://developer.android.com/develop/background-work/background-tasks/awake/screen-on)
 
-- Auto-Accept OFF.
-- Expected: no automatic action even when Start Tour appears.
+## 10. Implementation milestones and exit gates
 
----
+Each behavior task follows: write a focused failing test, verify it fails for the intended reason, implement the smallest change, rerun the relevant tests, and review the diff. Commit coherent milestones when implementation is requested. Setup and docs belong with the behavior they enable.
 
-## 16. Reliability acceptance criteria before riding with it
+### Milestone 0 — device evidence and detection-only feasibility
 
-Do not consider v1 ready until all are true:
+**Files:** create `implementation-plan/Device_Validation.md`; diagnostic service/profile files only as needed in a later explicitly requested prototype.
 
-- At least 10 stationary offer tests with no unintended taps.
-- No action on any non-Fleetlary window.
-- Correct handling of duplicate UI events.
-- Success/failure sound tested through the actual earphones used during work.
-- Service can be disabled instantly from the helper app.
-- No network permission in the final manifest.
-- No OCR/image/screenshot code exists in the project.
-- No static screen-coordinate taps exist in the project.
-- App remains functional after screen rotation or split-screen resize because coordinates come from the live text node.
+- [ ] Record phone, package/version/language and manually observed tour workflow.
+- [ ] Record sanitized waiting/offer/success/rejection selectors; identify which observations are still unproven.
+- [ ] Prove target events and actionable nodes on the real phone with dispatch disabled.
+- [ ] Determine how a new offer is distinguished from loading/re-rendering.
+- [ ] Record full-screen and split-screen feasibility separately.
 
----
+**Exit:** Gate A result is explicit. No unverified selector is presented as working; unresolved acceptance evidence blocks confirmed-audio readiness.
 
-## 17. Failure behavior
+### Milestone 1 — reproducible Android build and restricted service
 
-The app should **fail closed**.
+**Files:** root Gradle settings/build files, Gradle wrapper, version catalog, `app/build.gradle.kts`, manifest, generated service XML, `TargetProfile.kt`, minimal activity/service, `README.md`.
 
-If it cannot confidently find `Start Tour` using one of the two approved methods:
+- [ ] Choose SDK floor based on the actual phone; pin compile/target SDK, JDK-compatible AGP, Gradle and Kotlin versions and record them in README.
+- [ ] Add build validation that rejects a missing/invalid real profile for the production flavor and checks XML/runtime package equality.
+- [ ] Create separate production/fixture configurations; production cannot target the fixture or accept runtime arbitrary package edits.
+- [ ] Build and install a disabled-by-default service; prove Settings can enable it and system binding succeeds.
+- [ ] Inspect merged manifests for no internet or forbidden permissions and no unprotected exported helper components.
 
-```text
-Do nothing.
-Log the failure locally.
-Do not guess.
-Do not tap a fallback coordinate.
-```
+**Exit:** reproducible clean build; discoverable service; no automatic actions; production and test targets cannot be confused.
 
-If Fleetlary changes its UI in a future update, this behavior prevents the helper from tapping unrelated controls.
+### Milestone 2 — deterministic controller and verifier
 
----
+**Files:** `engine/Observation.kt`, `OfferController.kt`, `AcceptanceVerifier.kt`, corresponding JVM test files.
 
-## 18. Recommended coding details
+**Consumes:** validated profile state predicates. **Produces:** typed observation/effect contracts from section 4, fake monotonic clock and pure deterministic state transitions.
 
-### Event handling
+- [ ] Test exact normalization, episode latch, baseline requirement, no retry, attempt-scoped results, session invalidation and deadline behavior.
+- [ ] Implement one serialized state reducer without Android dependencies.
+- [ ] Test event storms beyond 900 ms and beyond the verification deadline; still only one attempted action.
+- [ ] Test incomplete observations, transient disappearance, geometry changes and stale callbacks; none may create a new offer or a success claim.
 
-Listen primarily for:
+**Exit:** all state-transition cases in section 11 pass deterministically without wall-clock sleeps.
 
-- `TYPE_WINDOW_CONTENT_CHANGED`
-- `TYPE_WINDOW_STATE_CHANGED`
-- `TYPE_WINDOWS_CHANGED`
+### Milestone 3 — window reader, detector and node executor
 
-Keep the event callback fast. Do not sleep/block the accessibility thread.
+**Files:** `accessibility/TargetWindowReader.kt`, `StartTourDetector.kt`, `ActionExecutor.kt`, service adapter, `fixture/`, Android integration tests.
 
-### Node lifecycle
+**Consumes:** controller `Attempt` effects and profile selectors. **Produces:** complete/bounded observations and dispatch-result events tagged with attempt/session IDs.
 
-Accessibility nodes can become stale quickly. Read, validate, act, and release references promptly. Re-fetch the current root when needed instead of caching UI nodes for long periods.
+- [ ] Build the synthetic fixture with waiting/offer/accepted/rejected/loading screens, hidden/disabled/duplicate controls and a validated clickable-parent example.
+- [ ] Test foreign-package roots/events, obscured nodes, stale nodes, three-parent limit and ambiguous candidates.
+- [ ] Implement bounded scans and fresh action-time validation; no cached node crosses a scheduled wait.
+- [ ] Prove a fixture offer gets exactly one node action; switch apps/lock/turn OFF before dispatch and prove zero new actions.
+- [ ] Run the observed Fleetlary node path only during an explicitly authorized stationary test.
 
-### Concurrency
+**Exit:** full-screen integration passes; no gestures/global actions; service callbacks remain responsive under event bursts.
 
-Use a single serialized action pipeline (for example a `Mutex`, atomic flag, or single-thread coroutine dispatcher) so two simultaneous events cannot send two taps.
+### Milestone 4 — feedback, settings and lifecycle
 
-### Preferences
+**Files:** `feedback/`, `storage/`, `MainActivity.kt`, resources, service lifecycle tests.
 
-Store only:
+**Consumes:** one terminal result per attempt. **Produces:** deduplicated sound, optional silent notification, separate counters and truthful state UI.
 
-- Auto-Accept enabled boolean
-- sound enabled boolean
-- optional vibration boolean
-- counters/timestamps
+- [ ] Test that dispatch acceptance, disappearance, timeout and old success state produce no success chime.
+- [ ] Implement preloaded audio and permission-independent Test Sound; verify one sound per result.
+- [ ] Test restart/reconnect/OFF/lock invalidation and activity recreation behavior.
+- [ ] Test log bounds/privacy, backup exclusion, notification denial and counter separation.
 
-No sensitive order details.
+**Exit:** feedback claims match evidence; device restart is disarmed; old work never plays a late success tone after OFF.
 
-### Build variants
+### Milestone 5 — split-screen and on-device reliability
 
-A debug build can expose extra logs during development. The release/private build should disable verbose tree logging.
+**Files:** window reader adjustments, instrumentation tests, `Device_Validation.md` results.
 
----
+- [ ] Verify Fleetlary actually supports split-screen on the phone.
+- [ ] Test each pane, focus on the other pane, divider movement, rotation, keyboard, notifications and dialogs.
+- [ ] Test at least 100 synthetic offer episodes, including sustained duplicate events and rapid consecutive offers separated by a validated boundary.
+- [ ] Run at least 10 stationary real-offer trials; record dispatch, actual Fleetlary outcome and reported outcome separately.
+- [ ] Measure at least a 60-minute stationary waiting session for missed events, battery/thermal behavior, service survival and screen timeout.
 
-## 19. Suggested constants
+**Exit:** zero unintended actions, duplicate attempts or false success chimes in the test set. Every missed eligible offer is explained. If split-screen fails, describe the result as a full-screen prototype, not the complete v1.
 
-```kotlin
-object TargetProfile {
-    const val TARGET_PACKAGE = "REPLACE_WITH_REAL_FLEETLARY_PACKAGE"
-    const val START_TOUR_TEXT = "Start Tour"
+### Milestone 6 — private release and guide alignment
 
-    val START_TOUR_VIEW_IDS = listOf<String>(
-        // Fill only after inspecting the real UI.
-    )
+**Files:** release build/signing configuration, `README.md`, validation report, revised user-guide source and generated PDF.
 
-    val REJECTION_TEXTS = listOf(
-        // Replace/add exact Fleetlary wording after supervised testing.
-        "already taken by another rider"
-    )
+- [ ] Run unit tests, lint, debug build and connected-device tests. After flavors exist, document and use the exact variant task names.
+- [ ] Build the signed private release with a stable signing key kept outside the repository; exclude credentials and diagnostic dumps from git.
+- [ ] Inspect the final APK manifest and dependencies, not just source declarations. Confirm target XML matches the runtime profile; no INTERNET/OCR/screenshots/gesture/global-action paths.
+- [ ] Install an update signed with the same key and verify service/profile/OFF behavior.
+- [ ] Update the v1.0 PDF to remove superseded gesture, heuristic-audio and cooldown guidance; render and visually inspect it.
+- [ ] Record exact build/install commands, actual APK path/hash, disable/uninstall steps, supported device/app versions and known limitations.
 
-    val SUCCESS_TEXTS = listOf<String>(
-        // Add exact stable post-accept wording if Fleetlary exposes one.
-    )
+**Exit:** the artifact tested is the artifact delivered, and documentation describes its measured behavior.
 
-    const val CLICK_COOLDOWN_MS = 900L
-    const val CONFIRMATION_WINDOW_MS = 1800L
-}
-```
+## 11. Required test matrix and release measurements
 
----
+| Scenario | Required result |
+|---|---|
+| `Start Tour`, whitespace variants, case variants | Exact normalized match |
+| `Restart Tour`, `Start Tour now`, arbitrary matching substrings | No match |
+| Valid ID but wrong label/context; hidden/disabled node; two distinct controls | No action |
+| Foreign full-screen app or foreign split-screen root | No content traversal/action beyond minimal ownership/window metadata |
+| Null root or traversal budget exhausted | Unknown coverage; no success or offer reset |
+| Same offer emits 100 events over 10 seconds | At most one action attempt |
+| Button disappears during loading then returns | No retry and no success claim |
+| Consecutive offers reuse identical bounds | New action only after validated identity/boundary; no cooldown suppression |
+| Click returns false / action throws / node becomes stale | Failure/abort without alternate tap or automatic retry |
+| Old success page, vanished button, slow network, expired offer | No false success chime |
+| Fresh validated success / rejection | Correct single outcome and tone |
+| Both success and rejection predicates | Unknown/conflict; no success tone |
+| OFF, screen lock or disconnect with pending work | Zero later dispatches; stale callbacks ignored |
+| Process restart or reboot | Disarmed until explicit re-arm |
+| Fleetlary version changes | Pause until profile revalidated |
+| Rotation / split-screen resize / other pane focused | No duplicate or cross-window action; fresh valid node only |
+| Notification denied / DND / headset reconnect | Honest status, no false promise; audio results recorded on phone |
 
-## 20. Ready-to-paste Codex build prompt
+Record monotonic timings for event-received → candidate-found → action-request and action-request → verified result. A **provisional engineering target** is p95 event-to-action ≤250 ms over at least 100 synthetic episodes on the actual phone; this is not a measured guarantee or a requirement from the user. Report sample count, median, p95, maximum and missed eligible offers. Compare against real observed offer lifetimes before setting the final target. Event-to-action timing excludes any delay before Android delivers an event.
 
-Paste the following into Codex from the root of an empty Android project/workspace:
+Ten real trials are an initial smoke test, not statistical proof. Keep the one-hour session and adversarial fixture tests as separate gates. Record unknown-result frequency and compare with the actual workflow: a helper that usually cannot confirm acceptance does not fulfill the intended feedback purpose.
 
-```text
-Build a private Android Kotlin app called "TapPilot".
+## 12. Installation and daily operation
 
-Goal:
-The app is a local helper for one specific app, Fleetlary. When Fleetlary is visibly showing a control whose exact text is "Start Tour", automatically activate it as quickly as possible using Android Accessibility APIs. The helper must be narrow and secure and must never interact with unrelated apps.
+Build instructions must be generated from the implemented project. Expected initial checks are `./gradlew test lint assembleDebug` and `./gradlew connectedAndroidTest`; exact flavored test/install paths are recorded after Milestone 1. There is no Gradle project or APK in this repository yet.
 
-Non-negotiable security rules:
-1. The code must have one exact TARGET_PACKAGE constant for Fleetlary. Use a placeholder until I give you the real package name.
-2. Configure the AccessibilityService XML packageNames to that package and ALSO validate the package in Kotlin before reading or acting on any root/window/node.
-3. Do not request INTERNET permission.
-4. Do not add analytics, crash reporting, telemetry, remote config, ads, WebView, cloud APIs, or network libraries.
-5. Do not request location, contacts, SMS, phone, camera, microphone, storage, overlay, VPN, device-admin, root, or Shizuku permissions.
-6. Never perform Home/Back/Recents/unlock/global navigation actions.
-7. Never tap any window whose root package is not TARGET_PACKAGE.
-8. Do not implement OCR, screenshots, image recognition, black-button detection, or fixed screen coordinates.
-9. Fail closed: if the two approved detection methods cannot confidently find the target, do nothing.
+Sideload from the trusted local build. Enable the service manually in Android Settings. If Android blocks a sideloaded app's accessibility access, follow the device's supported “Allow restricted settings” flow where available; do not promise identical menus or bypass restrictions. [Android restricted settings help](https://support.google.com/android/answer/12623953?hl=en)
 
-Detection methods, in priority order:
-METHOD 1 - UI element:
-- On Fleetlary accessibility events, search the Fleetlary root for known configured resource IDs first.
-- Then find nodes whose normalized text equals "Start Tour" case-insensitively.
-- If a matching node is clickable, call ACTION_CLICK.
-- If not clickable, walk up a limited parent chain and click the first clickable ancestor, but only after re-validating the target package.
+Before a shift, while stationary:
 
-METHOD 2 - text bounds:
-- If an accessibility text node exactly matching "Start Tour" exists but there is no clickable node/ancestor, get that live node's boundsInScreen and dispatch a single tap gesture at the center.
-- This must use the current node's bounds, not a hard-coded coordinate.
-- Validate package name and non-empty bounds immediately before dispatching.
+- [ ] Confirm the tested Fleetlary version/language and phone configuration.
+- [ ] Connect earphones and test both tones with the actual audio setup.
+- [ ] Check battery, screen-timeout arrangement, unlocked screen and Fleetlary visibility.
+- [ ] Arm TapPilot, establish its waiting baseline and verify READY.
 
-Accessibility events:
-- Handle TYPE_WINDOW_CONTENT_CHANGED, TYPE_WINDOW_STATE_CHANGED, and TYPE_WINDOWS_CHANGED.
-- Set canRetrieveWindowContent=true.
-- Request flagReportViewIds and flagRetrieveInteractiveWindows.
-- Support normal full-screen Fleetlary and split-screen by iterating interactive windows and processing only a root whose packageName exactly equals TARGET_PACKAGE.
+During use, sound means only the outcome defined in section 8. If feedback is missing or unexpected, stop safely before inspecting the phone. After the shift, turn Auto-Accept OFF and restore normal screen settings. Revalidate after Fleetlary/Android updates or a changed earphone setup.
 
-Deduplication:
-- Accessibility may send several events for one offer. Implement a serialized action pipeline and around a 900 ms cooldown/fingerprint so one Start Tour control is clicked once.
-- Do not use a long cooldown that unnecessarily blocks a new offer.
+## 13. Questions that still need the owner or phone evidence
 
-Acceptance verification and sound:
-- Keep Android click success separate from server/order success.
-- After ACTION_CLICK/gesture dispatch, watch Fleetlary for up to about 1.8 seconds.
-- Add configurable lists of rejection texts and success texts in TargetProfile.kt.
-- If a configured rejection text appears, classify REJECTED and play a short two-beep failure sound.
-- If a configured success selector appears, classify CONFIRMED_ACCEPTED and play one short success chime.
-- If no explicit success selector has been configured yet, allow a conservative LIKELY_ACCEPTED state only when Start Tour disappears, no rejection text appears during the observation window, and Fleetlary has transitioned away from the offer control. Make the log label clear that this is heuristic.
-- Post a local notification such as "Tour accepted automatically" only for CONFIRMED_ACCEPTED or the explicitly enabled LIKELY_ACCEPTED mode.
-- Ask for POST_NOTIFICATIONS on Android versions that require it.
-- Add a Test Success Sound button. Notification text must contain no customer/order information.
+1. On the confirmed Pixel 8 Pro, what are the installed Android version, Fleetlary version and UI language? Use the installed stable OS for initial testing.
+2. The owner confirms `Start Tour` immediately accepts an offer. Which accessible post-tap state reliably distinguishes that success from an offer lost to another rider?
+3. What exact package and accessible control/success/waiting selectors does the real app expose? A resource ID is optional; a working action path and reliable result evidence are not.
+4. Is strict app isolation the priority if it means node-only operation? This plan recommends that choice and defers screen gestures. If only gestures work, an explicit trade-off decision is required.
+5. Can Fleetlary stay visible, unlocked and awake for the intended shift? Is split-screen essential from the first usable prototype?
 
-MainActivity:
-Create a simple, clean screen showing:
-- Accessibility service Active/Inactive
-- Auto-Accept master toggle
-- Target configured/not configured
-- Notification permission status
-- Button to open Accessibility settings
-- Button to test success sound
-- Last action timestamp
-- small accepted/rejected counters
-- clear local log button
-
-Logging/privacy:
-- Keep a rolling local log of at most 50 technical events.
-- Never store screenshots, full accessibility trees, customer names, addresses, order items, or other order details.
-- Debug-only logs may include node class/resource ID for the matched Start Tour node, but release/private mode should be minimal.
-
-Project quality:
-- Kotlin.
-- Use a current Android Gradle Plugin and JDK 17-compatible project.
-- Keep architecture simple: MainActivity, AutoAcceptAccessibilityService, TargetProfile, StartTourDetector, ActionExecutor, AcceptanceVerifier, SoundNotifier, LocalEventLog, AppPreferences.
-- Add unit tests for text normalization, exact-match logic, cooldown logic, and confirmation-state transitions.
-- Add comments explaining security boundaries.
-- Include a README with exact build, ADB install, package-name discovery, uiautomator inspection, accessibility enablement, notification permission, stationary test plan, and uninstall/disable steps.
-
-Do not invent the Fleetlary package name or resource ID. Put obvious TODO placeholders and tell me exactly what value I need to collect from my phone.
-
-When finished, run the Gradle tests/build, fix errors, and give me:
-1. the project tree,
-2. the exact files created,
-3. build command,
-4. APK output path,
-5. the two TODO values I need to collect first (real package name and, if available, Start Tour resource ID),
-6. a short stationary test checklist.
-```
-
----
-
-## 21. Daily use checklist
-
-Before starting a shift:
-
-```text
-[ ] Phone sufficiently charged / power source available
-[ ] Fleetlary helper service Active
-[ ] Auto-Accept ON
-[ ] Earphones connected
-[ ] Test sound heard in earphones
-[ ] Fleetlary visible
-[ ] Screen awake
-[ ] Brightness low enough to save battery but readable when stopped
-```
-
-While riding:
-
-- Let the sound tell you the result.
-- Do not troubleshoot, read logs, or manually race the button while the bicycle is moving.
-- If the expected sound does not occur, stop somewhere safe before checking the phone.
-
-After the shift:
-
-```text
-[ ] Auto-Accept OFF
-[ ] Optionally disable AccessibilityService if not needed
-[ ] Restore normal brightness/screen timeout
-```
-
----
-
-## 22. Final design decision
-
-For v1, keep it intentionally simple:
-
-```text
-Fleetlary accessibility event
-        |
-        v
-Exact target-package gate
-        |
-        v
-Method 1: clickable UI element
-        |
-      fail
-        v
-Method 2: exact "Start Tour" text bounds
-        |
-        v
-One action only + deduplication
-        |
-        v
-Short acceptance/rejection observation
-        |
-        v
-Earphone sound + local minimal log
-```
-
-This design gives the best combination of speed, low complexity, privacy, and protection against accidental interaction with other apps.
-
-
----
-
-## 23. One-rule operational principle
-
-TapPilot exists to remove a reason to touch or stare at the phone while cycling. If TapPilot ever behaves unexpectedly, the correct response is **not** to troubleshoot while moving: stop safely, switch Auto-Accept OFF, and inspect the log only when stationary.
+These are concrete feasibility/design inputs. Until they are resolved, an agent may improve documentation or build a non-acting synthetic prototype when requested, but must not claim the real helper is ready or fabricate missing Fleetlary behavior.
